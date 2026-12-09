@@ -1,84 +1,83 @@
-"""Rule engine: each rule returns 0/1, risk = weighted share of rules that fire."""
-import numpy as np
-import pandas as pd
+"""Rule-based fraud detection prototype: velocity checks, statistical outliers, weighted risk score."""
+import numpy as np, pandas as pd, json
+rng = np.random.default_rng(42)
+N_ACC, DAYS, LIMIT = 300, 30, 5000
 
-RULE_LABELS = {
-    "high_amount": "Amount above fixed limit",
-    "velocity": "Too many transactions in short window",
-    "zscore": "Amount z-score outlier vs. account history",
-    "iqr_outlier": "Amount outside account's quartile fences",
-    "balance_mismatch": "Balance change doesn't match amount",
-    "unusual_hour": "Transaction at unusual hour",
-}
-DEFAULT_WEIGHTS = {"high_amount": 1.0, "velocity": 2.0, "zscore": 1.5,
-                   "iqr_outlier": 1.0, "balance_mismatch": 2.5, "unusual_hour": 1.0}
-DEFAULT_PARAMS = dict(amount_limit=5000.0, vel_window_min=10, vel_count=5,
-                      z_cutoff=3.0, iqr_k=1.5, night_start=0, night_end=5,
-                      history_window=50, min_history=10, balance_tol=0.01)
-
-
-def compute_rule_flags(df, params=None):
-    """Run every rule once. Account-history stats use only PRIOR transactions
-    (shift(1)) so a transaction is never compared against itself."""
-    p = {**DEFAULT_PARAMS, **(params or {})}
-    df = df.sort_values(["account_id", "timestamp"]).reset_index(drop=True)
-    credit = df["type"].eq("CASH_IN")
-    # spending is skewed -> work in log space; incoming money (paychecks) is not
-    # "spending", so it is excluded from the history and from the amount rules
-    logamt = np.log1p(df["amount"]).where(~credit)
-    g = logamt.groupby(df["account_id"])
-    w, m = int(p["history_window"]), int(p["min_history"])
-    hist = lambda s: s.shift(1).rolling(w, min_periods=m)
-    mean = g.transform(lambda s: hist(s).mean())
-    std = g.transform(lambda s: hist(s).std())
-    q1 = g.transform(lambda s: hist(s).quantile(0.25))
-    q3 = g.transform(lambda s: hist(s).quantile(0.75))
-    z = (logamt - mean) / std.replace(0, np.nan)
-    iqr = q3 - q1
-
-    vel = (df.set_index("timestamp").groupby("account_id")["amount"]
-             .rolling(f"{int(p['vel_window_min'])}min").count().to_numpy())
-    expected = np.where(credit, df["oldbalance"] + df["amount"], df["oldbalance"] - df["amount"])
-    hour = df["timestamp"].dt.hour
-
-    flags = pd.DataFrame({
-        "high_amount": (df["amount"] > p["amount_limit"]) & ~credit,
-        "velocity": vel >= p["vel_count"],
-        "zscore": z.abs() > p["z_cutoff"],
-        "iqr_outlier": (logamt < q1 - p["iqr_k"] * iqr) | (logamt > q3 + p["iqr_k"] * iqr),
-        "balance_mismatch": (df["newbalance"] - expected).abs() > p["balance_tol"],
-        "unusual_hour": (hour >= p["night_start"]) & (hour < p["night_end"]),
-    }).astype(int)
-    return pd.concat([df, flags], axis=1)
-
-
-def score(flagged_df, weights, tau):
-    """Risk(t) = sum(w_i * r_i(t)) / sum(w_i); flag if Risk >= tau."""
-    names = list(RULE_LABELS)
-    wv = np.array([weights.get(n, 0.0) for n in names], dtype=float)
-    out = flagged_df.copy()
-    out["risk"] = (out[names].to_numpy() @ wv) / wv.sum() if wv.sum() > 0 else 0.0
-    out["flagged"] = (out["risk"] >= tau).astype(int)
-    lab = np.array(names)
-    out["reasons"] = [", ".join(lab[r]) for r in out[names].to_numpy().astype(bool)]
-    return out
-
-
-def metrics(y, pred):
-    y, pred = np.asarray(y).astype(bool), np.asarray(pred).astype(bool)
-    tp, fp = int((y & pred).sum()), int((~y & pred).sum())
-    fn, tn = int((y & ~pred).sum()), int((~y & ~pred).sum())
-    prec = tp / (tp + fp) if tp + fp else 0.0
-    rec = tp / (tp + fn) if tp + fn else 0.0
-    f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
-    fpr = fp / (fp + tn) if fp + tn else 0.0
-    return dict(tp=tp, fp=fp, fn=fn, tn=tn, precision=prec, recall=rec, f1=f1, fpr=fpr)
-
-
-def threshold_sweep(y, risk, taus):
+def generate():
     rows = []
-    for t in taus:
-        m = metrics(y, np.asarray(risk) >= t)
-        rows.append({"tau": round(float(t), 2), "precision": m["precision"],
-                     "recall": m["recall"], "f1": m["f1"], "fpr": m["fpr"]})
-    return pd.DataFrame(rows).set_index("tau")
+    for a in range(N_ACC):
+        mu = rng.uniform(3.0, 5.0)       
+        n = rng.poisson(60)
+        t = np.sort(rng.uniform(0, DAYS*24, n))
+        hrs = t % 24
+        
+        for ti, h in zip(t, hrs):
+            if rng.random() < 0.97: ti = int(ti//24)*24 + rng.uniform(7, 23)
+            amt = float(np.exp(rng.normal(mu, 0.6)))
+            if rng.random() < 0.01: amt = rng.uniform(5200, 9000) 
+            rows.append((a, ti, amt, 0, 0))
+    # fraud injection
+    for a in rng.choice(N_ACC, 45, replace=False):
+        kind = rng.choice(["testing", "takeover", "structuring"], p=[.4,.35,.25])
+        t0 = rng.uniform(24, DAYS*24-24)
+        if kind == "testing":                 # many small purchases in minutes
+            for k in range(rng.integers(6, 11)):
+                rows.append((a, t0 + k*rng.uniform(.02,.1), rng.uniform(1, 15), 1, 0))
+        elif kind == "takeover":              # one very large purchase, odd hour
+            h = int(t0//24)*24 + rng.uniform(0, 5)
+            rows.append((a, h, rng.uniform(1500, 8000), 1, int(rng.random()<.5)))
+        else:                                 # just under fixed limit, repeated
+            for k in range(rng.integers(2, 4)):
+                rows.append((a, t0 + k*rng.uniform(.2,2), rng.uniform(4500, 4990), 1, 0))
+    df = pd.DataFrame(rows, columns=["acct","t","amount","fraud","mismatch_flag"])
+    df = df.sort_values(["acct","t"]).reset_index(drop=True)
+    df["hour"] = df.t % 24
+    old = rng.uniform(2000, 20000, len(df))
+    df["oldbal"] = old
+    df["newbal"] = old - df.amount
+    bad = df.mismatch_flag == 1       
+    df.loc[bad, "newbal"] = df.loc[bad, "oldbal"] - df.loc[bad, "amount"]*rng.uniform(0.2, .7, bad.sum())
+    return df
+
+def add_rules(df):
+    df["r_limit"] = (df.amount > LIMIT).astype(int)
+    cnt = np.zeros(len(df), int)
+    for _, g in df.groupby("acct"):
+        t = g.t.values; idx = g.index.values
+        j = 0
+        for i in range(len(t)):
+            while t[i]-t[j] > 1: j += 1
+            cnt[idx[i]] = i-j+1
+    df["velocity"] = cnt
+    df["r_velocity"] = (cnt >= 5).astype(int)
+    g = df.groupby("acct").amount
+    mu, sd = g.transform("mean"), g.transform("std")
+    df["z"] = (df.amount-mu)/sd
+    df["r_z"] = (df.z > 3).astype(int)
+    q1, q3 = g.transform(lambda s: s.quantile(.25)), g.transform(lambda s: s.quantile(.75))
+    df["r_iqr"] = (df.amount > q3 + 1.5*(q3-q1)).astype(int)
+    df["r_balance"] = ((df.oldbal - df.amount - df.newbal).abs() > 1).astype(int)
+    df["r_hour"] = (df.hour < 6).astype(int)
+    return df
+
+W = {"r_limit":1, "r_velocity":2, "r_z":2, "r_iqr":1, "r_balance":2, "r_hour":1}
+
+def metrics(y, p):
+    tp=int(((y==1)&(p==1)).sum()); fp=int(((y==0)&(p==1)).sum())
+    fn=int(((y==1)&(p==0)).sum()); tn=int(((y==0)&(p==0)).sum())
+    pr = tp/(tp+fp) if tp+fp else 0; rc = tp/(tp+fn) if tp+fn else 0
+    f1 = 2*pr*rc/(pr+rc) if pr+rc else 0
+    return dict(tp=tp,fp=fp,fn=fn,tn=tn,precision=pr,recall=rc,f1=f1,fpr=fp/(fp+tn),acc=(tp+tn)/len(y))
+
+if __name__ == "__main__":
+    df = add_rules(generate())
+    df["risk"] = sum(w*df[r] for r,w in W.items())/sum(W.values())
+    y = df.fraud.values
+    out = {"n":len(df), "fraud":int(y.sum()), "rate":float(y.mean())}
+    out["single"] = {r: metrics(y, df[r].values) for r in W}
+    grid = [(round(t,2), metrics(y, (df.risk>=t).astype(int).values)) for t in np.arange(.1,.71,.05)]
+    out["grid"] = grid
+    best = max(grid, key=lambda x: x[1]["f1"]); out["best"] = best
+    out["always_legit_acc"] = float(1-y.mean())
+    print(json.dumps(out, indent=1, default=float))
+    df.to_csv("synthetic_transactions.csv", index=False)

@@ -24,20 +24,20 @@ def generate_transactions(n_accounts=300, days=60, fraud_rate=0.02, seed=42):
     start = pd.Timestamp("2026-01-01")
     prof, rows = {}, []
  
-    # ---------- normal behaviour ----------
+    
     for a in range(n_accounts):
         acc = f"ACC{a:04d}"
-        mu = rng.uniform(3.0, 5.0)            # log-mean of amount (~$20-$150)
+        mu = rng.uniform(3.0, 5.0)            
         sigma = rng.uniform(0.3, 0.55)
-        peak = rng.integers(10, 20)           # favourite hour of day
-        rate = rng.uniform(0.5, 3.0)          # transactions per day
+        peak = rng.integers(10, 20)           
+        rate = rng.uniform(0.5, 3.0)         
         spend14 = np.exp(mu) * rate * 14
         prof[acc] = dict(mu=mu, sigma=sigma, start_bal=spend14 * 2.0)
  
         n = rng.poisson(rate * days)
         day = rng.integers(0, days, n)
         hour = np.clip(rng.normal(peak, 3.5, n), 6, 23.5)
-        night = rng.random(n) < 0.02          # a few harmless night owls
+        night = rng.random(n) < 0.02          
         hour[night] = rng.uniform(0, 5, night.sum())
         ts = start + pd.to_timedelta(day, "D") + pd.to_timedelta(hour, "h")
         amt = np.round(rng.lognormal(mu, sigma, n), 2)
@@ -48,7 +48,7 @@ def generate_transactions(n_accounts=300, days=60, fraud_rate=0.02, seed=42):
             rows.append((acc, start + pd.Timedelta(days=d, hours=9), "CASH_IN",
                          round(spend14 * 1.3, 2), 0, "normal"))
  
-    # ---------- inject fraud ----------
+    #this to inject soem fraud
     target = int(len(rows) * fraud_rate / (1 - fraud_rate))
     accs = list(prof)
     n_fraud = 0
@@ -82,7 +82,7 @@ def generate_transactions(n_accounts=300, days=60, fraud_rate=0.02, seed=42):
                      None if np.isnan(amt) else round(amt, 2), 1, pat))
         n_fraud += 1
  
-    # ---------- balances (sequential per account) ----------
+  
     df = pd.DataFrame(rows, columns=["account_id", "timestamp", "type", "amount",
                                      "is_fraud", "fraud_pattern"])
     df = df.sort_values(["account_id", "timestamp"]).reset_index(drop=True)
