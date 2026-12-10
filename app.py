@@ -27,7 +27,7 @@ def set_tuned():
     ss.tau = 0.15
     for r in RULES: ss["w_" + r] = TUNED[r]
 def set_equal():
-    ss.tau = 0.30
+    ss.tau = 0.15
     for r in RULES: ss["w_" + r] = 1
 def new_data(): ss.seed += 1
 
