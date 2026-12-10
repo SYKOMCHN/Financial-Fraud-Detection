@@ -57,9 +57,14 @@ k[4].metric("F1", f"{m['f1']:.2f}"); k[5].metric("False pos. rate", f"{m['fpr']*
 a, b = st.columns(2)
 with a:
     st.subheader("Risk score distribution")
-    st.plotly_chart(px.histogram(df, x="risk", nbins=10, log_y=True,
+    BIN = 0.02  # bin width
+    start = ss.tau - np.ceil(ss.tau / BIN) * BIN - 1e-9  # shift bin width so always between bars
+    st.plotly_chart(px.histogram(df, x="risk", log_y=True,
         color=df.fraud.map({0: "Legitimate", 1: "Fraud"}),
-        color_discrete_map={"Legitimate": "#94a3b8", "Fraud": "#c2410c"}), width="stretch")
+        color_discrete_map={"Legitimate": "#94a3b8", "Fraud": "#c2410c"})
+        .update_traces(xbins=dict(start=start, end=1 + BIN, size=BIN))
+        .add_vline(x=ss.tau, line_dash="dot", line_color="#0035A8",
+                   annotation_text=f"tau = {ss.tau:.2f}", annotation_position="top"), width="stretch")
 with b:
     st.subheader("Rule hits (all transactions)")
     hits = pd.Series({RULES[r]: int(df[r].sum()) for r in RULES})
