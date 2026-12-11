@@ -49,10 +49,11 @@ df["flag"] = (df.risk >= ss.tau).astype(int)
 m = metrics(df.fraud.values, df.flag.values)
 
 
-k = st.columns(6)
+k = st.columns(7)
 k[0].metric("Transactions", f"{len(df):,}"); k[1].metric("Flagged", int(df.flag.sum()))
 k[2].metric("Precision", f"{m['precision']:.2f}"); k[3].metric("Recall", f"{m['recall']:.2f}")
 k[4].metric("F1", f"{m['f1']:.2f}"); k[5].metric("False pos. rate", f"{m['fpr']*100:.2f}%")
+k[6].metric("Accuracy", f"{m['acc']*100:.2f}%")
 
 a, b = st.columns(2)
 with a:
